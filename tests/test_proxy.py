@@ -361,6 +361,49 @@ async def _initial_model_skips_reload() -> None:
     assert backend.generate_bodies == [GENERATE]
 
 
+def test_startup_model_loads_on_boot() -> None:
+    asyncio.run(_startup_model_loads_on_boot())
+
+
+async def _startup_model_loads_on_boot() -> None:
+    backend = FakeKobold()
+    app = create_app(config(startup_model="assistant"), transport=httpx.MockTransport(backend))
+    async with lifespan_client(app) as client:
+        status = await client.get("/status")
+        assert status.json()["loaded_model"] == "assistant"
+        assert status.json()["loaded_filename"] == "gemma-assistant.kcpps"
+        assert status.json()["last_switch_reason"] == "startup"
+        # Same file is already loaded; the generate path must not reload again.
+        response = await client.post(
+            "/assistant/api/v1/generate",
+            content=GENERATE,
+            headers={"Content-Type": "application/json"},
+        )
+        assert response.status_code == 200
+        assert "x-kobold-router-reload-seconds" not in response.headers
+    assert backend.reloads == [{"filename": "gemma-assistant.kcpps"}]
+    assert backend.generate_bodies == [GENERATE]
+
+
+def test_startup_model_failure_still_serves() -> None:
+    asyncio.run(_startup_model_failure_still_serves())
+
+
+async def _startup_model_failure_still_serves() -> None:
+    backend = FakeKobold()
+    backend.always_down = True
+    app = create_app(
+        config(startup_model="rp", reload_timeout=0.05, poll_interval=0.01),
+        transport=httpx.MockTransport(backend),
+    )
+    async with lifespan_client(app) as client:
+        health = await client.get("/health")
+        assert health.status_code == 200
+        status = await client.get("/status")
+        assert status.json()["loaded_model"] is None
+        assert status.json()["last_error"]
+
+
 def test_base_config_is_sent() -> None:
     asyncio.run(_base_config_is_sent())
 

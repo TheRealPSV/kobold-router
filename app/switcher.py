@@ -87,6 +87,21 @@ class ModelSwitcher:
         backend_model = await self._wait_until_ready(target)
         return ReloadResult(backend_model=backend_model, seconds=time.perf_counter() - started)
 
+    async def wait_until_reachable(self) -> None:
+        """Poll until KoboldCPP answers ready_path, or raise ReloadFailed."""
+        deadline = time.monotonic() + self.config.reload_timeout
+        while time.monotonic() < deadline:
+            up, _reported = await self._probe()
+            if up:
+                return
+            await asyncio.sleep(self.config.poll_interval)
+        raise ReloadFailed(
+            504,
+            f"Timed out after {self.config.reload_timeout:.0f}s waiting for KoboldCPP "
+            f"at {self.config.backend} to become reachable.",
+            "backend_unreachable",
+        )
+
     async def _request_reload(self, target: Target) -> None:
         payload: dict[str, str] = {"filename": target.filename}
         if target.base_config:
@@ -240,10 +255,44 @@ class ModelCoordinator:
         self.last_switch_at: str | None = None
         self.last_switch_reason: str | None = None
         self.last_error: str | None = None
+        self._config = config
         if config.initial_model:
             spec = config.models[config.initial_model]
             self.loaded_key = config.initial_model
             self.loaded_filename = spec.filename
+
+    async def load_startup_model(self) -> None:
+        """Wait for KoboldCPP, then reload ``startup_model`` if configured.
+
+        Failures are recorded on ``last_error`` and logged. The process still
+        starts so later requests can load a model once the backend is up.
+        """
+        key = self._config.startup_model
+        if not key:
+            return
+        spec = self._config.models[key]
+        target = Target(
+            key=key,
+            filename=spec.filename,
+            base_config=spec.base_config,
+            expect=spec.expect,
+            reason="startup",
+        )
+        logger.info(
+            "startup: waiting for KoboldCPP then loading %s (%s)",
+            target.key,
+            target.filename,
+        )
+        try:
+            await self._switcher.wait_until_reachable()
+            async with self.reserve(target):
+                pass
+        except Exception as exc:
+            async with self._cond:
+                self.last_error = str(exc)
+            logger.error("startup model load failed: %s", exc)
+            return
+        logger.info("startup: loaded %s (%s)", target.key, target.filename)
 
     @asynccontextmanager
     async def reserve(self, target: Target | None) -> AsyncIterator[ReserveInfo]:

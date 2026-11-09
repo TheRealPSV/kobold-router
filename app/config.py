@@ -96,6 +96,10 @@ class AppConfig(BaseModel):
     mappings: dict[str, str] = Field(default_factory=dict)
     # Skip the first reload when you know KoboldCPP already loaded this key.
     initial_model: str | None = None
+    # On process start, wait for KoboldCPP and reload this key. Use when the
+    # router (or the stack) restarts and you want a known config loaded without
+    # waiting for the first client request. Mutually exclusive with initial_model.
+    startup_model: str | None = None
     allow_raw_filenames: bool = False
 
     generate_paths: list[str] = Field(default_factory=lambda: list(DEFAULT_GENERATE_PATHS))
@@ -112,7 +116,7 @@ class AppConfig(BaseModel):
             raise ValueError("backend must be an http or https URL")
         return value
 
-    @field_validator("admin_password", "initial_model")
+    @field_validator("admin_password", "initial_model", "startup_model")
     @classmethod
     def empty_to_none(cls, value: str | None) -> str | None:
         if value is None:
@@ -145,6 +149,14 @@ class AppConfig(BaseModel):
             raise ValueError(f"default_model {self.default_model!r} is not defined in models")
         if self.initial_model is not None and self.initial_model not in self.models:
             raise ValueError(f"initial_model {self.initial_model!r} is not defined in models")
+        if self.startup_model is not None and self.startup_model not in self.models:
+            raise ValueError(f"startup_model {self.startup_model!r} is not defined in models")
+        if self.initial_model is not None and self.startup_model is not None:
+            raise ValueError(
+                "initial_model and startup_model cannot both be set: "
+                "initial_model assumes KoboldCPP already loaded that key, "
+                "startup_model reloads it on boot"
+            )
         for alias, target in self.mappings.items():
             if not alias.strip():
                 raise ValueError("mapping alias must not be empty")

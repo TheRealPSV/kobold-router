@@ -58,6 +58,29 @@ def test_duplicate_force_on() -> None:
         )
 
 
+def test_startup_and_initial_are_exclusive() -> None:
+    with pytest.raises(ValidationError, match="initial_model and startup_model"):
+        AppConfig.model_validate(
+            {
+                "models": {"rp": {"filename": "a.kcpps"}},
+                "default_model": "rp",
+                "initial_model": "rp",
+                "startup_model": "rp",
+            }
+        )
+
+
+def test_unknown_startup_model() -> None:
+    with pytest.raises(ValidationError, match="startup_model"):
+        AppConfig.model_validate(
+            {
+                "models": {"rp": {"filename": "a.kcpps"}},
+                "default_model": "rp",
+                "startup_model": "missing",
+            }
+        )
+
+
 def test_env_overrides(clean_env: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     path = tmp_path / "config.yaml"
     path.write_text(

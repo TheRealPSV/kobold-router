@@ -185,7 +185,8 @@ Or point Compose at the host: comment out the `kobold` service and `depends_on`,
 | `models.<name>.expect` | After reload, `/api/v1/model` must contain this text. |
 | `default_model` | Used for generate calls that name no model, and for an empty force header. |
 | `mappings` | Extra public names that point at a model key. Only needed when the public name differs (for example `my-assistant: assistant`). Identity aliases are unnecessary. |
-| `initial_model` | Skip the first reload and trust that this key is already loaded. |
+| `initial_model` | Skip the first reload and trust that this key is already loaded. Cannot be set with `startup_model`. |
+| `startup_model` | On router start, wait for KoboldCPP and reload this model key. Use after updates or restarts so a known `.kcpps` is loaded without waiting for the first client. Cannot be set with `initial_model`. |
 | `allow_raw_filenames` | Accept unknown `.kcpps`, `.kcppt`, and `.gguf` names. |
 | `request_timeout` | Read timeout in seconds. `0` waits indefinitely. |
 

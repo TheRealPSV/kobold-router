@@ -30,7 +30,14 @@ request_timeout: 0
 
 # Set this only when KoboldCPP was already launched with that exact file.
 # Otherwise the first pinned request reloads, which is the safe default.
+# Cannot be combined with startup_model.
 initial_model: null
+
+# On router start, wait for KoboldCPP and reload this model key. Use after
+# container updates or restarts so a known .kcpps is loaded without waiting
+# for the first client. Example: startup_model: rp
+# Cannot be combined with initial_model.
+startup_model: null
 
 # When true, an unknown name ending in .kcpps / .kcppt / .gguf is passed
 # straight to reload_config. initial_model and unload_model are always allowed.

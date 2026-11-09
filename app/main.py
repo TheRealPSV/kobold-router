@@ -47,7 +47,9 @@ def create_app(
             follow_redirects=False,
         )
         app.state.http = client
-        app.state.coordinator = ModelCoordinator(config, ModelSwitcher(config, client))
+        coordinator = ModelCoordinator(config, ModelSwitcher(config, client))
+        app.state.coordinator = coordinator
+        await coordinator.load_startup_model()
         logger.info(
             "kobold-router ready, backend %s, default model %s (%s)",
             config.backend,
