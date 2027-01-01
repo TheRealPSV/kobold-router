@@ -72,6 +72,10 @@ class AppConfig(BaseModel):
     admin_password: str | None = None
     listen_host: str = "0.0.0.0"
     listen_port: int = 8080
+    # Folder that holds the `.kcpps` / GGUF files named in `models`. When the
+    # router can read a config, a reload is not finished until `/api/v1/model`
+    # reports that file's weights. Empty means `/models` when that directory exists.
+    models_dir: str | None = None
 
     reload_timeout: float = 300
     poll_interval: float = 1.0
@@ -116,7 +120,7 @@ class AppConfig(BaseModel):
             raise ValueError("backend must be an http or https URL")
         return value
 
-    @field_validator("admin_password", "initial_model", "startup_model")
+    @field_validator("admin_password", "initial_model", "startup_model", "models_dir")
     @classmethod
     def empty_to_none(cls, value: str | None) -> str | None:
         if value is None:
@@ -232,6 +236,9 @@ def _apply_env(config: AppConfig) -> AppConfig:
     level = os.environ.get("KOBOLD_LOG_LEVEL", "").strip()
     if level:
         updates["log_level"] = level
+    models_dir = os.environ.get("KOBOLD_MODELS_DIR", "").strip()
+    if models_dir:
+        updates["models_dir"] = models_dir
     if not updates:
         return config
     try:

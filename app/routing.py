@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from app.config import AppConfig, ModelSpec
 from app.errors import RouterError
+from app.model_files import effective_expect
 from app.paths import path_matches
 
 # KoboldCPP accepts these names in reload_config without a file in admindir.
@@ -66,11 +67,21 @@ def resolve_reference(config: AppConfig, name: str) -> Resolved:
     key = config.mappings.get(raw, raw)
     spec = config.models.get(key)
     if spec is not None:
-        return Resolved(key, spec.filename, spec.base_config, spec.expect)
+        return Resolved(
+            key,
+            spec.filename,
+            spec.base_config,
+            effective_expect(config, spec.filename, spec.expect),
+        )
 
     for model_key, candidate in config.models.items():
         if candidate.filename == name.strip() or candidate.filename == key:
-            return Resolved(model_key, candidate.filename, candidate.base_config, candidate.expect)
+            return Resolved(
+                model_key,
+                candidate.filename,
+                candidate.base_config,
+                effective_expect(config, candidate.filename, candidate.expect),
+            )
 
     chosen = name.strip()
     if chosen in SPECIAL_FILENAMES:
@@ -183,7 +194,12 @@ class ForcePathRule:
         for key, spec in config.models.items():
             for pattern in spec.force_on:
                 if path_matches(pattern, incoming.path):
-                    resolved = Resolved(key, spec.filename, spec.base_config, spec.expect)
+                    resolved = Resolved(
+                        key,
+                        spec.filename,
+                        spec.base_config,
+                        effective_expect(config, spec.filename, spec.expect),
+                    )
                     return _decision(config, incoming, resolved, self.name)
         return None
 
@@ -218,7 +234,12 @@ class DefaultGenerateRule:
         if not any(path_matches(pattern, incoming.path) for pattern in config.generate_paths):
             return None
         spec: ModelSpec = config.models[config.default_model]
-        resolved = Resolved(config.default_model, spec.filename, spec.base_config, spec.expect)
+        resolved = Resolved(
+            config.default_model,
+            spec.filename,
+            spec.base_config,
+            effective_expect(config, spec.filename, spec.expect),
+        )
         return _decision(config, incoming, resolved, self.name)
 
 

@@ -3,9 +3,14 @@
 #
 # Non-empty environment variables override the file:
 #   KOBOLD_BACKEND, KOBOLD_ADMIN_PASSWORD, KOBOLD_LISTEN_HOST,
-#   KOBOLD_LISTEN_PORT, KOBOLD_LOG_LEVEL
+#   KOBOLD_LISTEN_PORT, KOBOLD_LOG_LEVEL, KOBOLD_MODELS_DIR
 
 backend: http://kobold:5001
+
+# Folder that holds the .kcpps and GGUF files named below. The router reads
+# each config and waits until /api/v1/model reports that file's weights.
+# Leave empty to use /models when that directory exists.
+models_dir: /models
 
 # Sent only on /api/admin/reload_config. Client Authorization headers are
 # forwarded unchanged on normal requests. null means KoboldCPP has no

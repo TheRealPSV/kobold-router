@@ -26,6 +26,7 @@ import httpx
 
 from app.config import AppConfig
 from app.errors import ReloadFailed, ReloadRejected
+from app.model_files import effective_expect
 from app.paths import normalize_path
 
 logger = logging.getLogger("kobold_router.switcher")
@@ -83,9 +84,23 @@ class ModelSwitcher:
 
     async def reload(self, target: Target) -> ReloadResult:
         started = time.perf_counter()
-        await self._request_reload(target)
-        backend_model = await self._wait_until_ready(target)
-        return ReloadResult(backend_model=backend_model, seconds=time.perf_counter() - started)
+        # A reload can come back on the previous weights when KoboldCPP
+        # recovers from a failed load. Ask once more before giving up.
+        for attempt in range(2):
+            await self._request_reload(target)
+            try:
+                backend_model = await self._wait_until_ready(target)
+            except ReloadFailed as exc:
+                if exc.code != "reload_mismatch" or attempt == 1:
+                    raise
+                logger.warning("%s; retrying reload of %s", exc.message, target.filename)
+                continue
+            return ReloadResult(backend_model=backend_model, seconds=time.perf_counter() - started)
+        raise ReloadFailed(
+            502,
+            f"KoboldCPP did not load {target.filename!r}.",
+            "reload_mismatch",
+        )
 
     async def wait_until_reachable(self) -> None:
         """Poll until KoboldCPP answers ready_path, or raise ReloadFailed."""
@@ -168,6 +183,10 @@ class ModelSwitcher:
 
     async def _wait_until_ready(self, target: Target) -> str | None:
         deadline = time.monotonic() + self.config.reload_timeout
+        # Judge a wrong model name only after the old process has had a chance
+        # to drop. Otherwise the still-running previous model looks like a
+        # failed switch.
+        reload_observed = False
         if self.config.wait_for_restart:
             detect_until = min(deadline, time.monotonic() + self.config.restart_detect_seconds)
             saw_down = False
@@ -184,6 +203,7 @@ class ModelSwitcher:
                     self.config.restart_detect_seconds,
                     target.filename,
                 )
+            reload_observed = True
 
         while time.monotonic() < deadline:
             up, reported = await self._probe()
@@ -195,6 +215,17 @@ class ModelSwitcher:
                         continue
                     reported = reported_again
                 return reported
+            # The API is up and naming a model, but it is not the one we asked
+            # for. Waiting out reload_timeout will not change that by itself.
+            if reload_observed and up and target.expect and _model_name_settled(reported):
+                raise ReloadFailed(
+                    502,
+                    f"KoboldCPP finished loading but reports {reported!r}, "
+                    f"which does not contain {target.expect!r} for {target.filename!r}.",
+                    "reload_mismatch",
+                )
+            if not up:
+                reload_observed = True
             await asyncio.sleep(self.config.poll_interval)
 
         raise ReloadFailed(
@@ -275,7 +306,7 @@ class ModelCoordinator:
             key=key,
             filename=spec.filename,
             base_config=spec.base_config,
-            expect=spec.expect,
+            expect=effective_expect(self._config, spec.filename, spec.expect),
             reason="startup",
         )
         logger.info(
@@ -403,6 +434,14 @@ def _expect_met(expect: str | None, reported: str | None) -> bool:
     if expect is None:
         return True
     return bool(reported) and expect in reported
+
+
+def _model_name_settled(reported: str | None) -> bool:
+    """True when `/api/v1/model` has named the weights that are actually loaded."""
+    if not reported:
+        return False
+    lowered = reported.lower()
+    return lowered not in {"inactive", "koboldcpp/inactive", "koboldcpp/protected-model"}
 
 
 def _same_path(left: str, right: str) -> bool:

@@ -2,7 +2,7 @@
 
 A reverse proxy in front of one [KoboldCPP](https://github.com/LostRuins/koboldcpp) process. It reloads the right `.kcpps` or GGUF before forwarding the request. SillyTavern keeps the native Kobold API. Open WebUI keeps the OpenAI API. Neither client has to switch models itself.
 
-KoboldCPP's `POST /api/admin/reload_config` returns as soon as the reload is accepted, then the API process restarts. The router waits until `/api/extra/version` answers again, then forwards the original request. One reload runs at a time. Requests that already have the right file loaded run together. A request that needs a different file waits until those finish.
+KoboldCPP's `POST /api/admin/reload_config` returns as soon as the reload is accepted, then the API process restarts. The router waits until `/api/extra/version` answers again and `/api/v1/model` reports the requested weights, then forwards the original request. One reload runs at a time. Requests that already have the right file loaded run together. A request that needs a different file waits until those finish.
 
 Published images: [`ghcr.io/therealpsv/kobold-router`](https://github.com/TheRealPSV/kobold-router/pkgs/container/kobold-router). A GitHub release publishes `:latest` and a tag that matches the release.
 
@@ -86,7 +86,7 @@ A chat whose `model` is `my-assistant` reloads `gemma-assistant.kcpps` when that
 
 ## What a reload loads
 
-The router asks KoboldCPP to load one filename from `models.<name>.filename`. That file must be in `--admindir` (subfolders one level down are included) and must match the name KoboldCPP lists, including the extension.
+The router asks KoboldCPP to load one filename from `models.<name>.filename`. That file must be in `--admindir` (subfolders one level down are included) and must match the name KoboldCPP lists, including the extension. After the reload, `/api/v1/model` has to report the weights named in that file. If KoboldCPP comes back on the previous model, the router retries the reload once and then returns an error.
 
 | File | What KoboldCPP loads |
 | --- | --- |
@@ -174,6 +174,7 @@ Or point Compose at the host: comment out the `kobold` service and `depends_on`,
 | Field | Meaning |
 | --- | --- |
 | `backend` | KoboldCPP base URL. No trailing path. |
+| `models_dir` | Folder with the `.kcpps` and GGUF files named in `models`. The router reads each config and treats the reload as finished only when `/api/v1/model` reports that file's weights. Empty uses `/models` when that directory exists. |
 | `admin_password` | Bearer token for the admin reload only. |
 | `listen_host`, `listen_port` | Proxy bind address. In Docker leave the port at 8080 and change `ROUTER_PORT`. |
 | `reload_timeout` | Give up on a reload after this many seconds (HTTP 504). |
@@ -182,7 +183,7 @@ Or point Compose at the host: comment out the `kobold` service and `depends_on`,
 | `models.<name>.filename` | File inside `--admindir`, including the extension. |
 | `models.<name>.force_on` | Paths that load this model when there is no URL prefix, header, or query pin. |
 | `models.<name>.base_config` | Optional base `.kcpps` sent as `overrideconfig`. |
-| `models.<name>.expect` | After reload, `/api/v1/model` must contain this text. |
+| `models.<name>.expect` | After reload, `/api/v1/model` must contain this text. When unset, the router uses the weights filename from the `.kcpps` if `models_dir` can read that file. |
 | `default_model` | Used for generate calls that name no model, and for an empty force header. |
 | `mappings` | Extra public names that point at a model key. Only needed when the public name differs (for example `my-assistant: assistant`). Identity aliases are unnecessary. |
 | `initial_model` | Skip the first reload and trust that this key is already loaded. Cannot be set with `startup_model`. |
@@ -190,9 +191,9 @@ Or point Compose at the host: comment out the `kobold` service and `depends_on`,
 | `allow_raw_filenames` | Accept unknown `.kcpps`, `.kcppt`, and `.gguf` names. |
 | `request_timeout` | Read timeout in seconds. `0` waits indefinitely. |
 
-Non-empty environment overrides: `KOBOLD_BACKEND`, `KOBOLD_ADMIN_PASSWORD`, `KOBOLD_LISTEN_HOST`, `KOBOLD_LISTEN_PORT`, `KOBOLD_LOG_LEVEL`, `CONFIG_PATH`.
+Non-empty environment overrides: `KOBOLD_BACKEND`, `KOBOLD_ADMIN_PASSWORD`, `KOBOLD_LISTEN_HOST`, `KOBOLD_LISTEN_PORT`, `KOBOLD_LOG_LEVEL`, `KOBOLD_MODELS_DIR`, `CONFIG_PATH`.
 
-Unknown model names return HTTP 400 with `error.code` `model_not_found`. A refused reload is 502. A reload that never comes back is 504.
+Unknown model names return HTTP 400 with `error.code` `model_not_found`. A refused reload is 502. A reload that comes back on a different model is 502 with `error.code` `reload_mismatch`. A reload that never comes back is 504.
 
 ## Adding a rule
 

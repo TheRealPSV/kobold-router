@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import httpx
 
@@ -75,6 +76,11 @@ class FakeKobold:
         self.generate_entered = asyncio.Event()
         self.current = ""
         self.paths: list[str] = []
+        # When set, a reload that should change weights leaves this name in place
+        # for the given number of reload attempts.
+        self.stuck_model_name: str | None = None
+        self.stuck_reloads_left = 0
+        self.reported_for: dict[str, str] = {}
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -86,6 +92,13 @@ class FakeKobold:
             self.current = payload["filename"]
             self.events.append(("reload-start", self.current))
             self.version_failures_left = 1
+            if self.stuck_reloads_left > 0 and self.stuck_model_name:
+                self.stuck_reloads_left -= 1
+                self.model_name = self.stuck_model_name
+            else:
+                self.model_name = self.reported_for.get(
+                    self.current, Path(self.current).stem
+                )
             self.events.append(("reload-end", self.current))
             if self.reload_mode == "reject":
                 return httpx.Response(200, json={"success": False, "message": "missing file"})
@@ -546,6 +559,92 @@ async def _model_in_base_url() -> None:
     assert "/api/v1/generate" in backend.paths
     assert "/assistant/api/v1/generate" not in backend.paths
     assert backend.generate_bodies == [GENERATE]
+
+
+def _write_kcpps(directory: Path, filename: str, weights: str) -> None:
+    (directory / filename).write_text(
+        json.dumps({"model_param": f"/models/{weights}"}),
+        encoding="utf-8",
+    )
+
+
+def test_reload_retries_when_backend_keeps_previous_model(tmp_path: Path) -> None:
+    asyncio.run(_reload_retries_when_backend_keeps_previous_model(tmp_path))
+
+
+async def _reload_retries_when_backend_keeps_previous_model(tmp_path: Path) -> None:
+    _write_kcpps(tmp_path, "gemma-rp.kcpps", "gemma-4-31B-it-qat-UD-Q4_K_XL.gguf")
+    _write_kcpps(tmp_path, "qwen.kcpps", "qwen3-32b-q4_k_m.gguf")
+    backend = FakeKobold()
+    backend.model_name = "koboldcpp/gemma-4-31B-it-qat-UD-Q4_K_XL"
+    backend.stuck_model_name = "koboldcpp/gemma-4-31B-it-qat-UD-Q4_K_XL"
+    backend.stuck_reloads_left = 1
+    backend.reported_for = {
+        "gemma-rp.kcpps": "koboldcpp/gemma-4-31B-it-qat-UD-Q4_K_XL",
+        "qwen.kcpps": "koboldcpp/qwen3-32b-q4_k_m",
+    }
+    app = create_app(
+        config(
+            models_dir=str(tmp_path),
+            startup_model="qwen",
+            default_model="gemma",
+            mappings={},
+            models={
+                "gemma": {"filename": "gemma-rp.kcpps"},
+                "qwen": {"filename": "qwen.kcpps"},
+            },
+        ),
+        transport=httpx.MockTransport(backend),
+    )
+    async with lifespan_client(app) as client:
+        status = await client.get("/status")
+        assert status.json()["loaded_model"] == "qwen"
+        assert status.json()["backend_model"] == "koboldcpp/qwen3-32b-q4_k_m"
+    assert [item["filename"] for item in backend.reloads] == ["qwen.kcpps", "qwen.kcpps"]
+
+
+def test_reload_mismatch_is_not_treated_as_loaded(tmp_path: Path) -> None:
+    asyncio.run(_reload_mismatch_is_not_treated_as_loaded(tmp_path))
+
+
+async def _reload_mismatch_is_not_treated_as_loaded(tmp_path: Path) -> None:
+    _write_kcpps(tmp_path, "gemma-rp.kcpps", "gemma-4-31B-it-qat-UD-Q4_K_XL.gguf")
+    _write_kcpps(tmp_path, "qwen.kcpps", "qwen3-32b-q4_k_m.gguf")
+    backend = FakeKobold()
+    backend.model_name = "koboldcpp/gemma-4-31B-it-qat-UD-Q4_K_XL"
+    backend.stuck_model_name = "koboldcpp/gemma-4-31B-it-qat-UD-Q4_K_XL"
+    backend.stuck_reloads_left = 5
+    backend.reported_for = {
+        "gemma-rp.kcpps": "koboldcpp/gemma-4-31B-it-qat-UD-Q4_K_XL",
+        "qwen.kcpps": "koboldcpp/qwen3-32b-q4_k_m",
+    }
+    app = create_app(
+        config(
+            models_dir=str(tmp_path),
+            startup_model="qwen",
+            default_model="gemma",
+            mappings={},
+            models={
+                "gemma": {"filename": "gemma-rp.kcpps"},
+                "qwen": {"filename": "qwen.kcpps"},
+            },
+        ),
+        transport=httpx.MockTransport(backend),
+    )
+    async with lifespan_client(app) as client:
+        status = await client.get("/status")
+        assert status.json()["loaded_model"] is None
+        assert "qwen3-32b-q4_k_m" in (status.json()["last_error"] or "")
+        # The failed startup must not make a later qwen request skip the reload.
+        response = await client.post(
+            "/qwen/api/v1/generate",
+            content=GENERATE,
+            headers={"Content-Type": "application/json"},
+        )
+        assert response.status_code == 502
+        assert response.json()["error"]["code"] == "reload_mismatch"
+    assert backend.generate_bodies == []
+    assert len(backend.reloads) >= 2
 
 
 def _gens_do_not_overlap_reloads(events: list[tuple[str, str]]) -> bool:

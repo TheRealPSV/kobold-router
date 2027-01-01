@@ -14,6 +14,7 @@ ENV_KEYS = (
     "KOBOLD_LISTEN_HOST",
     "KOBOLD_LISTEN_PORT",
     "KOBOLD_LOG_LEVEL",
+    "KOBOLD_MODELS_DIR",
     "CONFIG_PATH",
 )
 
@@ -32,6 +33,7 @@ def test_example_config(clean_env: None) -> None:
     assert config.models["rp"].force_on == ["/api/v1/generate", "/api/extra/generate/stream"]
     assert config.mappings["my-assistant"] == "assistant"
     assert config.admin_password is None
+    assert config.models_dir == "/models"
     assert "/v1/chat/completions" in config.openai_model_paths
 
 

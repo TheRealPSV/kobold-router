@@ -24,6 +24,7 @@ services:
       CONFIG_PATH: /config/config.yaml
       KOBOLD_BACKEND: ${KOBOLD_BACKEND:-http://kobold:5001}
       KOBOLD_ADMIN_PASSWORD: ${KOBOLD_ADMIN_PASSWORD:-ChangeMe}
+      KOBOLD_MODELS_DIR: /models
     volumes:
       # Point this at ./config.yaml after you copy config.example.yaml.
       - ./config.example.yaml:/config/config.yaml:ro
